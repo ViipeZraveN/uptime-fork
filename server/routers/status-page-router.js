@@ -152,17 +152,46 @@ router.get("/api/status-page/daily-uptime/:slug", cache("5 minutes"), async (req
 
         let dailyUptimeList = {};
 
+        // Oldest day in the window, as a UTC datetime string for the heartbeat query.
+        const windowStart = dayjs.unix(dayList[0]).utc().format("YYYY-MM-DD HH:mm:ss");
+
         for (let monitorID of monitorIDList) {
-            // Monitor check interval (seconds), used to convert down counts to minutes.
+            // Monitor check interval (seconds), used as a fallback to convert down counts to minutes.
             const interval = await R.getCell("SELECT `interval` FROM monitor WHERE id = ?", [ monitorID ]) || 60;
 
+            // stat_daily gives us the cheap per-day TOTAL check count (and tells us which days
+            // the monitor was actually active). Note: stat_daily.down folds PENDING into DOWN, so
+            // we only use it for the denominator, not for the downtime figure.
             const uptimeCalculator = await UptimeCalculator.getUptimeCalculator(monitorID);
             const rawDays = uptimeCalculator.getDataArray(days, "day");
 
-            // Index raw daily buckets by their timestamp so we can fill gaps.
             const byTimestamp = {};
             for (let row of rawDays) {
                 byTimestamp[row.timestamp] = row;
+            }
+
+            // Real downtime comes from the raw heartbeat table, which keeps the true status
+            // (DOWN = 0, distinct from PENDING = 2). PENDING ("waiting for response" / retries)
+            // is deliberately NOT counted as downtime. We fetch only DOWN beats, which is a tiny
+            // set for a healthy monitor. duration is the seconds the monitor spent in that beat,
+            // so summing it gives the actual outage duration.
+            const downBeats = await R.getAll(
+                `
+                    SELECT time, duration FROM heartbeat
+                    WHERE monitor_id = ? AND status = 0 AND time >= ?
+            `,
+                [ monitorID, windowStart ]
+            );
+
+            // Bucket real DOWN beats into UTC days, matching stat_daily's daily keys.
+            const downByDay = {};
+            for (let beat of downBeats) {
+                const dayKey = dayjs.utc(beat.time).startOf("day").unix();
+                if (!downByDay[dayKey]) {
+                    downByDay[dayKey] = { count: 0, seconds: 0 };
+                }
+                downByDay[dayKey].count += 1;
+                downByDay[dayKey].seconds += beat.duration || 0;
             }
 
             let monitorDays = [];
@@ -171,9 +200,9 @@ router.get("/api/status-page/daily-uptime/:slug", cache("5 minutes"), async (req
 
             for (let timestamp of dayList) {
                 const row = byTimestamp[timestamp];
-                const up = row ? row.up : 0;
-                const down = row ? row.down : 0;
-                const total = up + down;
+                const total = row ? row.up + row.down : 0;
+                const down = downByDay[timestamp]?.count || 0;
+                const downSeconds = downByDay[timestamp]?.seconds || 0;
 
                 let level;
                 let uptime = null;
@@ -182,8 +211,10 @@ router.get("/api/status-page/daily-uptime/:slug", cache("5 minutes"), async (req
                 if (total === 0) {
                     level = "empty";
                 } else {
-                    uptime = up / total;
-                    downMinutes = Math.round((down * interval) / 60);
+                    // PENDING beats count as neither up nor down, so uptime = (total - realDown) / total.
+                    uptime = (total - down) / total;
+                    // Prefer the actual outage duration; fall back to count * interval if unavailable.
+                    downMinutes = downSeconds > 0 ? Math.round(downSeconds / 60) : Math.round((down * interval) / 60);
                     const downRatio = down / total;
 
                     if (down === 0) {
@@ -200,7 +231,7 @@ router.get("/api/status-page/daily-uptime/:slug", cache("5 minutes"), async (req
 
                 monitorDays.push({
                     timestamp,
-                    up,
+                    up: total - down,
                     down,
                     uptime,
                     downMinutes,

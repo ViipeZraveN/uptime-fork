@@ -5,8 +5,9 @@
                 v-for="(day, index) in days"
                 :key="index"
                 class="day"
-                :class="'level-' + day.level"
-                :title="dayTitle(day)"
+                :class="['level-' + day.level, { hovered: hoveredIndex === index }]"
+                @mouseenter="showTooltip(day, index, $event)"
+                @mouseleave="hideTooltip"
             ></div>
         </div>
         <div
@@ -17,13 +18,25 @@
             <div v-if="$root.styleElapsedTime === 'with-line'" class="connecting-line"></div>
             <div>{{ $t("now") }}</div>
         </div>
+
+        <Tooltip :content="tooltipContent" :x="tooltipX" :y="tooltipY" :position="tooltipPosition">
+            <template #default="{ content }">
+                <div class="tooltip-status" :class="content.statusClass">{{ content.statusText }}</div>
+                <div class="tooltip-date">{{ content.dateText }}</div>
+                <div v-if="content.uptimeText" class="tooltip-uptime">{{ content.uptimeText }}</div>
+            </template>
+        </Tooltip>
     </div>
 </template>
 
 <script>
 import dayjs from "dayjs";
+import Tooltip from "./Tooltip.vue";
 
 export default {
+    components: {
+        Tooltip,
+    },
     props: {
         /** ID of the monitor */
         monitorId: {
@@ -38,6 +51,15 @@ export default {
             type: Array,
             default: null,
         },
+    },
+    data() {
+        return {
+            tooltipContent: null,
+            tooltipX: 0,
+            tooltipY: 0,
+            tooltipPosition: "below",
+            hoveredIndex: -1,
+        };
     },
     computed: {
         /**
@@ -63,25 +85,58 @@ export default {
     },
     methods: {
         /**
-         * Build the hover tooltip text for a single day.
+         * Build the localized status text for a single day.
          * @param {object} day Day bucket
-         * @returns {string} Tooltip text
+         * @returns {string} Status text
          */
-        dayTitle(day) {
-            const date = dayjs.unix(day.timestamp).utc().format("YYYY-MM-DD");
-
-            let status;
+        statusText(day) {
             if (day.level === "empty") {
-                status = this.$t("statusDayNoData");
+                return this.$t("statusDayNoData");
             } else if (day.level === "ok") {
-                status = this.$t("statusDayNoDowntime");
+                return this.$t("statusDayNoDowntime");
             } else if (day.level === "partial") {
-                status = this.$t("statusDayPartialOutage", [day.downMinutes]);
+                return this.$t("statusDayPartialOutage", [day.downMinutes]);
+            }
+            return this.$t("statusDayDowntime", [day.downMinutes]);
+        },
+
+        /**
+         * Show the styled tooltip for a hovered day.
+         * @param {object} day Day bucket
+         * @param {number} index Index of the day cell
+         * @param {MouseEvent} event Mouse event
+         * @returns {void}
+         */
+        showTooltip(day, index, event) {
+            const rect = event.currentTarget.getBoundingClientRect();
+
+            // Flip above the bar when there isn't enough room below.
+            const spaceBelow = window.innerHeight - rect.bottom;
+            if (spaceBelow < 90) {
+                this.tooltipPosition = "above";
+                this.tooltipY = rect.top - 10;
             } else {
-                status = this.$t("statusDayDowntime", [day.downMinutes]);
+                this.tooltipPosition = "below";
+                this.tooltipY = rect.bottom + 10;
             }
 
-            return `${date} — ${status}`;
+            this.tooltipX = rect.left + rect.width / 2;
+            this.hoveredIndex = index;
+            this.tooltipContent = {
+                statusText: this.statusText(day),
+                statusClass: "status-" + day.level,
+                dateText: dayjs.unix(day.timestamp).utc().format("MMM D, YYYY"),
+                uptimeText: day.uptime !== null ? this.$t("Uptime") + ": " + (day.uptime * 100).toFixed(2) + "%" : "",
+            };
+        },
+
+        /**
+         * Hide the tooltip.
+         * @returns {void}
+         */
+        hideTooltip() {
+            this.tooltipContent = null;
+            this.hoveredIndex = -1;
         },
     },
 };
@@ -96,7 +151,7 @@ export default {
 
 .bars {
     display: flex;
-    gap: 2px;
+    gap: 3px;
     width: 100%;
     align-items: stretch;
 }
@@ -107,11 +162,12 @@ export default {
     height: 30px;
     border-radius: $border-radius;
     background-color: var(--bs-primary, #5cdd8b);
-    transition: transform 0.15s ease-in-out;
+    transition: transform 0.12s ease-in-out, opacity 0.12s ease-in-out;
     cursor: pointer;
 
-    &:hover {
-        transform: scaleY(1.15);
+    &.hovered {
+        transform: scaleY(1.18);
+        opacity: 0.85;
     }
 
     &.level-ok {
@@ -152,5 +208,41 @@ export default {
     .dark & {
         background-color: #333;
     }
+}
+
+// Tooltip content (rendered inside the shared Tooltip wrapper)
+.tooltip-status {
+    font-size: 14px;
+    font-weight: 600;
+    margin-bottom: 4px;
+
+    &.status-ok {
+        color: $primary;
+    }
+
+    &.status-partial {
+        color: $warning;
+    }
+
+    &.status-down {
+        color: $danger;
+    }
+
+    &.status-empty {
+        color: $secondary-text;
+    }
+}
+
+.tooltip-date {
+    color: #d1d5db;
+    font-size: 13px;
+}
+
+.tooltip-uptime {
+    color: #f3f4f6;
+    font-size: 12px;
+    margin-top: 4px;
+    padding-top: 4px;
+    border-top: 1px solid rgba(75, 85, 99, 0.3);
 }
 </style>
