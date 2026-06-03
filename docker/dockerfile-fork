@@ -20,8 +20,13 @@ FROM louislam/uptime-kuma:builder-go AS build_healthcheck
 # Build the app (backend deps + frontend dist) in Node.js
 ############################################
 FROM louislam/uptime-kuma:base2 AS build
-USER node
 WORKDIR /app
+# Ensure /app is owned by the node user before installing deps.
+# With the legacy Docker builder, WORKDIR creates the directory as root, which
+# makes `npm ci` fail with EACCES when running as USER node. (BuildKit assigns
+# node ownership automatically, but we don't want to depend on the builder.)
+RUN chown node:node /app
+USER node
 
 ENV PUPPETEER_SKIP_CHROMIUM_DOWNLOAD=1
 COPY --chown=node:node .npmrc .npmrc
