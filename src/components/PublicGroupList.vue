@@ -27,6 +27,9 @@
                         data-testid="group-name"
                         @click="!editMode && toggleGroup(group.element)"
                     />
+                    <span v-if="groupUptime(group.element) !== null" class="group-uptime">
+                        {{ $t("Uptime") }}: {{ formatUptime(groupUptime(group.element)) }}
+                    </span>
                 </h2>
 
                 <transition name="slide-fade-up">
@@ -116,7 +119,7 @@
                                             </div>
                                         </div>
                                         <div :key="$root.userHeartbeatBar" class="col-3 col-xl-6">
-                                            <HeartbeatBar size="mid" :monitor-id="monitor.element.id" />
+                                            <DailyStatusBar :monitor-id="monitor.element.id" />
                                         </div>
                                     </div>
                                 </div>
@@ -133,7 +136,7 @@
 <script>
 import MonitorSettingDialog from "./MonitorSettingDialog.vue";
 import Draggable from "vuedraggable";
-import HeartbeatBar from "./HeartbeatBar.vue";
+import DailyStatusBar from "./DailyStatusBar.vue";
 import Uptime from "./Uptime.vue";
 import Tag from "./Tag.vue";
 import Status from "./Status.vue";
@@ -142,7 +145,7 @@ export default {
     components: {
         MonitorSettingDialog,
         Draggable,
-        HeartbeatBar,
+        DailyStatusBar,
         Uptime,
         Tag,
         Status,
@@ -175,6 +178,37 @@ export default {
         },
     },
     methods: {
+        /**
+         * Compute the group's overall uptime as the mean of each member
+         * monitor's daily-based window uptime (each monitor weighted equally).
+         * @param {object} group Group element
+         * @returns {number|null} Uptime ratio (0-1), or null if no data
+         */
+        groupUptime(group) {
+            const list = this.$root.dailyUptimeList ?? {};
+            let sum = 0;
+            let count = 0;
+
+            for (const monitor of group.monitorList) {
+                const uptime = list[monitor.id]?.uptime;
+                if (uptime !== null && uptime !== undefined) {
+                    sum += uptime;
+                    count += 1;
+                }
+            }
+
+            return count > 0 ? sum / count : null;
+        },
+
+        /**
+         * Format an uptime ratio (0-1) as a percentage string.
+         * @param {number} uptime Uptime ratio
+         * @returns {string} Formatted percentage
+         */
+        formatUptime(uptime) {
+            return (uptime * 100).toFixed(2) + "%";
+        },
+
         /**
          * Toggle collapsed state for a group
          * @param {object} group Group to toggle
@@ -383,6 +417,14 @@ export default {
         display: inline-block;
         min-width: 15px;
     }
+}
+
+.group-uptime {
+    font-size: 0.9rem;
+    font-weight: 400;
+    color: $secondary-text;
+    margin-left: 12px;
+    min-width: auto;
 }
 
 .collapse-toggle {

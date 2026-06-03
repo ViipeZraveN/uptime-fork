@@ -1,0 +1,59 @@
+# Self-contained Dockerfile for the fork.
+#
+# Unlike docker/dockerfile (which expects `npm run build` to have been run on the
+# host first), this builds the Vue frontend INSIDE the image, so the only thing
+# you need on the host is Docker itself.
+#
+# It reuses louislam's public base images, so the first build pulls them from
+# Docker Hub and caches them afterwards.
+#
+# Build:  docker build -f docker/dockerfile-fork --target release -t uptime-fork:latest .
+
+ARG BASE_IMAGE=louislam/uptime-kuma:base2
+
+############################################
+# Prebuilt Go healthcheck binary
+############################################
+FROM louislam/uptime-kuma:builder-go AS build_healthcheck
+
+############################################
+# Build the app (backend deps + frontend dist) in Node.js
+############################################
+FROM louislam/uptime-kuma:base2 AS build
+USER node
+WORKDIR /app
+
+ENV PUPPETEER_SKIP_CHROMIUM_DOWNLOAD=1
+COPY --chown=node:node .npmrc .npmrc
+COPY --chown=node:node package.json package.json
+COPY --chown=node:node package-lock.json package-lock.json
+
+# Full install (incl. dev deps) so Vite is available to build the frontend.
+RUN npm ci
+
+COPY --chown=node:node . .
+
+# Build the frontend (produces ./dist) then drop dev dependencies to slim the image.
+RUN npm run build
+RUN npm prune --omit=dev
+
+COPY --chown=node:node --from=build_healthcheck /app/extra/healthcheck /app/extra/healthcheck
+RUN mkdir -p ./data
+
+############################################
+# ⭐ Main Image
+############################################
+FROM $BASE_IMAGE AS release
+WORKDIR /app
+
+LABEL org.opencontainers.image.source="https://github.com/ViipeZraveN/uptime-fork"
+
+ENV UPTIME_KUMA_IS_CONTAINER=1
+
+# Copy app files from build layer
+COPY --chown=node:node --from=build /app /app
+
+EXPOSE 3001
+HEALTHCHECK --interval=60s --timeout=30s --start-period=180s --retries=5 CMD extra/healthcheck
+ENTRYPOINT ["/usr/bin/dumb-init", "--"]
+CMD ["node", "server/server.js"]

@@ -1,4 +1,5 @@
 let express = require("express");
+const dayjs = require("dayjs");
 const apicache = require("../modules/apicache");
 const { UptimeKumaServer } = require("../uptime-kuma-server");
 const StatusPage = require("../model/status_page");
@@ -103,6 +104,120 @@ router.get("/api/status-page/heartbeat/:slug", cache("1 minutes"), async (reques
         response.json({
             heartbeatList,
             uptimeList,
+        });
+    } catch (error) {
+        sendHttpError(response, error.message);
+    }
+});
+
+// Status Page Daily Uptime Data
+// Returns one aggregated bucket per day (UTC) for each public monitor, instead of per-heartbeat.
+// Each day is classified as: ok (no downtime), partial (<= 5% downtime), down (> 5% downtime) or empty (no data).
+// Downtime minutes are derived from the down heartbeat count * the monitor check interval
+// (stat_daily does not store actual outage duration, so this is the best available approximation).
+router.get("/api/status-page/daily-uptime/:slug", cache("5 minutes"), async (request, response) => {
+    allowDevAllOrigin(response);
+
+    try {
+        // Number of days to display. Clamp to a sane range. Default 90.
+        let days = parseInt(request.query.days, 10);
+        if (isNaN(days)) {
+            days = 90;
+        }
+        days = Math.max(1, Math.min(365, days));
+
+        // Ratio of downtime above which a day is considered fully "down" (red) rather than "partial" (yellow).
+        const partialThreshold = 0.05;
+
+        let slug = request.params.slug;
+        slug = slug.toLowerCase();
+        let statusPageID = await StatusPage.slugToID(slug);
+
+        let monitorIDList = await R.getCol(
+            `
+            SELECT monitor_group.monitor_id FROM monitor_group, \`group\`
+            WHERE monitor_group.group_id = \`group\`.id
+            AND public = 1
+            AND \`group\`.status_page_id = ?
+        `,
+            [statusPageID]
+        );
+
+        // Current UTC day start (unix seconds), matching UptimeCalculator's daily key.
+        const todayKey = dayjs.utc().startOf("day").unix();
+        const dayList = [];
+        for (let i = days - 1; i >= 0; i--) {
+            dayList.push(todayKey - i * 86400);
+        }
+
+        let dailyUptimeList = {};
+
+        for (let monitorID of monitorIDList) {
+            // Monitor check interval (seconds), used to convert down counts to minutes.
+            const interval = await R.getCell("SELECT `interval` FROM monitor WHERE id = ?", [ monitorID ]) || 60;
+
+            const uptimeCalculator = await UptimeCalculator.getUptimeCalculator(monitorID);
+            const rawDays = uptimeCalculator.getDataArray(days, "day");
+
+            // Index raw daily buckets by their timestamp so we can fill gaps.
+            const byTimestamp = {};
+            for (let row of rawDays) {
+                byTimestamp[row.timestamp] = row;
+            }
+
+            let monitorDays = [];
+            let uptimeSum = 0;
+            let uptimeCount = 0;
+
+            for (let timestamp of dayList) {
+                const row = byTimestamp[timestamp];
+                const up = row ? row.up : 0;
+                const down = row ? row.down : 0;
+                const total = up + down;
+
+                let level;
+                let uptime = null;
+                let downMinutes = 0;
+
+                if (total === 0) {
+                    level = "empty";
+                } else {
+                    uptime = up / total;
+                    downMinutes = Math.round((down * interval) / 60);
+                    const downRatio = down / total;
+
+                    if (down === 0) {
+                        level = "ok";
+                    } else if (downRatio > partialThreshold) {
+                        level = "down";
+                    } else {
+                        level = "partial";
+                    }
+
+                    uptimeSum += uptime;
+                    uptimeCount += 1;
+                }
+
+                monitorDays.push({
+                    timestamp,
+                    up,
+                    down,
+                    uptime,
+                    downMinutes,
+                    level,
+                });
+            }
+
+            dailyUptimeList[monitorID] = {
+                // Window uptime = mean of each day's uptime % (days with no data are ignored).
+                uptime: uptimeCount > 0 ? uptimeSum / uptimeCount : null,
+                days: monitorDays,
+            };
+        }
+
+        response.json({
+            days,
+            dailyUptimeList,
         });
     } catch (error) {
         sendHttpError(response, error.message);

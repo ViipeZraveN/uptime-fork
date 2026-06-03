@@ -639,6 +639,10 @@ dayjs.extend(duration);
 
 const leavePageMsg = "Do you really want to leave? you have unsaved changes!";
 
+// Number of days shown in the daily status bar on the status page.
+// Change this single value to show e.g. 30 days instead of 90.
+const DAILY_BAR_DAYS = 90;
+
 // eslint-disable-next-line no-unused-vars
 let feedInterval;
 
@@ -1098,7 +1102,24 @@ export default {
                     this.lastUpdateTime = dayjs();
                     this.updateUpdateTimer();
                 });
+
+                this.updateDailyUptimeList();
             }
+        },
+
+        /**
+         * Fetch the per-day aggregated uptime data used by the daily status bar.
+         * @returns {void}
+         */
+        updateDailyUptimeList() {
+            axios
+                .get("/api/status-page/daily-uptime/" + this.slug + "?days=" + DAILY_BAR_DAYS)
+                .then((res) => {
+                    this.$root.dailyUptimeList = res.data.dailyUptimeList;
+                })
+                .catch((error) => {
+                    console.log(error);
+                });
         },
 
         /**
